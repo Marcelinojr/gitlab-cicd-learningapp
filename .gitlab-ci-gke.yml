@@ -1,0 +1,57 @@
+stages:
+  - test
+  - build
+  - deploy
+
+variables:
+  GCP_PROJECT_ID: "seu-projeto-gcp"
+  GKE_CLUSTER_NAME: "bootcamp-cluster"
+  GKE_ZONE: "us-central1-a"
+  DOCKER_IMAGE: gcr.io/$GCP_PROJECT_ID/bootcamp-node-app:$CI_COMMIT_SHORT_SHA
+  DOCKER_IMAGE_LATEST: gcr.io/$GCP_PROJECT_ID/bootcamp-node-app:latest
+
+realizar_testes:
+  stage: test
+  image: node:20.7.0-alpine3.17
+  before_script:
+    - cd app/
+    - npm install
+  script:
+    - npm test
+
+build_and_push_to_gcr:
+  stage: build
+  image: google/cloud-sdk:alpine
+  services:
+    - docker:24.0.5-dind
+  before_script:
+    - echo $GCP_SERVICE_KEY | base64 -d > ${HOME}/gcp-key.json
+    - gcloud auth activate-service-account --key-file ${HOME}/gcp-key.json
+    - gcloud config set project $GCP_PROJECT_ID
+    - gcloud auth configure-docker
+  script:
+    - docker build -t $DOCKER_IMAGE .
+    - docker tag $DOCKER_IMAGE $DOCKER_IMAGE_LATEST
+    - docker push $DOCKER_IMAGE
+    - docker push $DOCKER_IMAGE_LATEST
+  only:
+    - gke-deploy
+
+deploy_to_gke:
+  stage: deploy
+  image: google/cloud-sdk:alpine
+  before_script:
+    - echo $GCP_SERVICE_KEY | base64 -d > ${HOME}/gcp-key.json
+    - gcloud auth activate-service-account --key-file ${HOME}/gcp-key.json
+    - gcloud config set project $GCP_PROJECT_ID
+    - gcloud container clusters get-credentials $GKE_CLUSTER_NAME --zone $GKE_ZONE
+  script:
+    - kubectl apply -f k8s/deployment.yaml
+    - kubectl apply -f k8s/service.yaml
+    - kubectl set image deployment/bootcamp-app bootcamp-app=$DOCKER_IMAGE
+    - kubectl rollout status deployment/bootcamp-app
+  only:
+    - gke-deploy
+  environment:
+    name: production-gke
+    url: http://$KUBE_INGRESS_BASE_DOMAIN
